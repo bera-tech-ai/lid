@@ -1,8 +1,19 @@
-import json,math,os,random,subprocess,sys,textwrap
+import json,math,os,random,subprocess,sys,textwrap,threading,time
+from functools import lru_cache
 from PIL import Image,ImageDraw,ImageFont,ImageFilter
 job=json.load(open(sys.argv[1])); style=job['style']; land=style in('code','neon')
-W,H=(1280,720) if land else (720,1280); FPS=24; dur=job['duration']; lines=job['lines']
-S='/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'; B='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'; M='/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'; MB='/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf'
+W,H=(1280,720) if land else (720,1280); FPS=int(os.environ.get('RENDER_FPS','15')); dur=job['duration']; lines=job['lines']
+_prefix=os.environ.get('PREFIX','')
+def _font(name,linux):
+ for cand in (os.path.join(_prefix,'share/fonts/TTF',name) if _prefix else '',linux):
+  if cand and os.path.exists(cand): return cand
+ return linux
+S=_font('DejaVuSans.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
+B=_font('DejaVuSans-Bold.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf')
+M=_font('DejaVuSansMono.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf')
+MB=_font('DejaVuSansMono-Bold.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf')
+XB=_font('DejaVuSans-Bold.ttf','/usr/share/fonts/truetype/noto/NotoSansDisplay-ExtraBold.ttf')
+@lru_cache(maxsize=128)
 def F(p,s): return ImageFont.truetype(p,s)
 def wrap(d,t,f,w):
  out=[]
@@ -28,6 +39,7 @@ def header(d,title,artist,dark=True):
  text(d,(W-36,H-34),'bera lyrics • Bera Tech',F(S,19),(150,160,180),anchor='ra')
 def progress(d,t,col=(29,185,84)):
  d.rectangle([36,H-70,W-36,H-62],fill=(70,70,80)); d.rectangle([36,H-70,36+(W-72)*min(1,t/dur),H-62],fill=col)
+_tiles={}
 def frame(t):
  idx,c=cur(t); prev=lines[idx-1]['text'] if idx else ''; nxt=lines[idx+1]['text'] if idx+1<len(lines) else ''
  title,artist=job['track'],job['artist']
@@ -45,18 +57,18 @@ def frame(t):
   for i,col in enumerate([(255,95,86),(255,189,46),(39,201,63)]): d.ellipse([24+i*34,18,42+i*34,36],fill=col)
   text(d,(140,14),'lyrics.'+('py' if job.get('codeLanguage')=='python' else 'js')+'  —  Bera IDE Lyrics',F(M,22),(200,210,220))
   if style=='ide':
-   d.rectangle([0,54,150,H],fill=(16,20,27))
+   d.rectangle([0,54,150,688 if job.get('ideEffect','typography')=='typography' else H],fill=(16,20,27))
    text(d,(18,80),'EXPLORER\n\n▾ src\n  lyrics.js\n  player.js\n  styles.css\n\n▾ assets\n  cover.png',F(M,20),(150,165,185),spacing=12)
-   d.rectangle([150,54,152,H],fill=(40,48,60))
+   d.rectangle([150,54,152,688 if job.get('ideEffect','typography')=='typography' else H],fill=(40,48,60))
   x=168 if style=='ide' else 56
   fs=25 if land else 22; lh=66; font=F(M,fs); fontb=F(MB,fs)
   nxt_t=lines[idx+1]['time'] if idx+1<len(lines) else dur
   span=max(.4,nxt_t-c['time']); frac=max(0,min(1,(t-c['time'])/(span*.9)))
   full=c['text']; shown=full[:max(1,int(len(full)*frac))] if frac<1 else full
-  scroll=(idx+frac)*lh; base_y=470 if not land else 330
+  scroll=(idx+frac)*lh; base_y=(520 if style=='ide' and job.get('ideEffect','typography')=='typography' else 470) if not land else 330
   def draw_line(j,txt,active,partial=False):
    yy=base_y+((j-idx-frac)*lh)
-   if yy<76 or yy>H-230: return
+   if yy<76 or yy>(648 if style=='ide' and job.get('ideEffect','typography')=='typography' else H-230): return
    if active: rr(d,[x-8,yy-8,W-24,yy+lh-12],8,(32,42,54))
    text(d,(x,yy),f"{j+2:>3}",font,(90,105,125))
    cx=x+64; text(d,(cx,yy),'"',font,(255,160,90)); cx+=d.textlength('"',font=font)
@@ -72,9 +84,56 @@ def frame(t):
    text(d,(x+64,oy),'lyrics = [' if job.get('codeLanguage')=='python' else 'const lyrics = [',fontb,(255,123,114))
   for j in range(max(0,idx-10),idx): draw_line(j,lines[j]['text'],False)
   draw_line(idx,shown,True,partial=frac<1)
+  if style=='ide' and job.get('ideEffect','typography')=='typography':
+   # Clean premium typography: no panel, one accent, smooth fade + rise.
+   words=[w for w in full.split() if w]
+   if words:
+    # soft glow behind the type (precomputed once)
+    global _glow
+    try: glow=_glow
+    except NameError:
+     glow=Image.new('RGBA',(W,H),(0,0,0,0)); gd=ImageDraw.Draw(glow)
+     gd.ellipse([60,660,W-60,1120],fill=(46,160,90,42))
+     gd.ellipse([180,700,W-180,1080],fill=(56,120,220,26))
+     _glow=glow=glow.filter(ImageFilter.GaussianBlur(90))
+    band=img.crop((0,650,W,1160)).convert('RGBA'); img.paste(Image.alpha_composite(band,glow.crop((0,650,W,1160))).convert('RGB'),(0,650)); d=ImageDraw.Draw(img,'RGBA')
+    d.line([(56,688),(W-56,688)],fill=(255,255,255,28),width=1)
+    text(d,(56,716),(title+'  —  '+artist).upper(),F(M,19),(139,152,170))
+    # fit type: largest size whose wrapped block fits width/height
+    disp=[w.upper().strip('.,') for w in words]
+    for fs in (88,80,72,64,56,48):
+     tf=F(XB,fs)
+     rows=[]; row=[]; rw=0; gap=int(fs*.34); maxw=W-112
+     for wi,w in enumerate(disp):
+      ww=d.textlength(w,font=tf)
+      if row and rw+gap+ww>maxw: rows.append(row); row=[]; rw=0
+      row.append((wi,w,ww)); rw+=(gap if len(row)>1 else 0)+ww
+     if row: rows.append(row)
+     if len(rows)*fs*1.14<=330: break
+    lh=int(fs*1.14); y0=int(905-(len(rows)*lh)/2)
+    for ri,row in enumerate(rows):
+     total=sum(x[2] for x in row)+gap*(len(row)-1); cx=(W-total)/2; cy=y0+ri*lh+lh//2
+     for wi,w,ww in row:
+      center_x=cx+ww/2; cx+=ww+gap
+      start=c['time']+span*.84*wi/max(1,len(words)); age=t-start
+      pp=max(0,min(1,age/.42)); ease=1-(1-pp)**3
+      active=(age>=0 and (wi==len(words)-1 or t<c['time']+span*.84*(wi+1)/max(1,len(words))))
+      if age<0: col=(235,240,245,34)
+      elif active: col=(126,231,135,int(255*ease))
+      else: col=(242,245,248,int(235*ease))
+      pad=26; akey=(w,fs,col[3]//32,active)
+      tile=_tiles.get(akey)
+      if tile is None:
+       tile=Image.new('RGBA',(int(ww)+pad*2,fs+pad*2),(0,0,0,0)); td=ImageDraw.Draw(tile)
+       td.text((pad,pad),w,font=tf,fill=col,anchor='la')
+       if len(_tiles)>400: _tiles.clear()
+       _tiles[akey]=tile
+      rise=(1-ease)*18
+      img.paste(tile,(int(center_x-tile.width/2),int(cy+rise-tile.height/2)),tile)
+    d=ImageDraw.Draw(img,'RGBA')
   d.rectangle([0,H-118,W,H-86],fill=(0,90,160))
   text(d,(18,H-112),'⎇ main   ● typing…   Ln '+str(idx+2)+', Col '+str(len(shown)+4),F(M,20),(255,255,255))
-  text(d,(x,H-180),'▶ '+title+' — '+artist,F(B,28),(230,237,243)); progress(d,t,(63,185,80))
+  progress(d,t,(63,185,80)) if style=='ide' and job.get('ideEffect','typography')=='typography' else (text(d,(x,H-180),'▶ '+title+' — '+artist,F(B,28),(230,237,243)),progress(d,t,(63,185,80)))
  elif style=='spotify':
   for i in range(18): d.ellipse([-200+i*30,-300+i*18,500+i*20,400],fill=(29,185,84,12))
   rr(d,[60,90,660,690],28,(25,25,25)); text(d,(W//2,300),'♪',F(B,180),(29,185,84),anchor='ma')
@@ -145,9 +204,22 @@ def frame(t):
  else:
   header(d,title,artist); text(d,(60,500),c['text'],F(B,50),(255,255,255))
  return img
-cmd=['ffmpeg','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{W}x{H}','-r',str(FPS),'-i','-','-i',job['audio'],'-map','0:v','-map','1:a','-t',str(dur),'-c:v','libx264','-preset','veryfast','-crf','21','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k','-movflags','+faststart','-shortest',job['out']]
+cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{W}x{H}','-r',str(FPS),'-i','-','-i',job['audio'],'-map','0:v','-map','1:a','-t',str(dur),'-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-crf','23','-pix_fmt','yuv420p','-c:a','copy','-movflags','+faststart','-shortest',job['out']]
 p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-for n in range(int(dur*FPS)): p.stdin.write(frame(n/FPS).tobytes())
-p.stdin.close(); err=p.stderr.read().decode()[-2000:]; rc=p.wait()
-if rc: print(err); sys.exit(rc)
-print('rendered',job['out'])
+err=[]
+def drain():
+ for chunk in iter(lambda:p.stderr.read(4096),b''): err.append(chunk)
+threading.Thread(target=drain,daemon=True).start()
+total=max(1,int(dur*FPS)); started=time.time(); last=0
+try:
+ for n in range(total):
+  p.stdin.write(frame(n/FPS).tobytes())
+  if n+1==total or n+1-last>=FPS:
+   last=n+1; print(f'PROGRESS {n+1} {total}',flush=True)
+except BrokenPipeError:
+ pass
+try: p.stdin.close()
+except BrokenPipeError: pass
+rc=p.wait()
+if rc: print(b''.join(err).decode(errors='replace')[-2000:]); sys.exit(rc)
+print('rendered',job['out'],f'in {time.time()-started:.1f}s',flush=True)

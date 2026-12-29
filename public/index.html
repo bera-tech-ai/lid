@@ -7,11 +7,11 @@
 <div class="row"><div><label>Start (sec or mm:ss, blank = first lyric)</label><input id="start" placeholder="0:10"></div><div><label>Duration seconds (6–75)</label><input id="duration" type="number" value="30" min="6" max="75"></div></div>
 <label>Style</label><div class="styles" id="styles"></div>
 <div class="row"><div><label>Spotify variant</label><select id="spotifyStyle"><option value="swipe">Swipe</option><option value="typography">Typography</option></select></div>
-<div><label>Code language</label><select id="codeLanguage"><option value="nodejs">Node.js</option><option value="python">Python</option></select></div></div>
+<div><label>IDE effect</label><select id="ideEffect"><option value="typography">Kinetic typography</option><option value="typing">Typing only</option></select></div></div><div class="row"><div><label>Code language</label><select id="codeLanguage"><option value="nodejs">Node.js</option><option value="python">Python</option></select></div></div>
 <button class="go" id="go">Generate lyric video</button><p id="msg"></p><div class="bar"><i id="fill"></i></div>
-</section><section class="card"><video id="vid" controls playsinline></video><a class="dl" id="dl">Download MP4</a><p id="meta" class="sub"></p></section></div>
+</section><section class="card"><video id="vid" controls playsinline preload="metadata"></video><a class="dl" id="dl">Download MP4</a><p id="meta" class="sub"></p></section></div>
 <section class="card" id="docs" style="margin-top:24px"><h2>API docs</h2><p>Async jobs: create → poll → preview/download. Header <code>x-api-key: bera-ide-lyrics</code></p>
-<pre>POST /v1/idelyrics {"title":"Faded - Alan Walker","start":10,"duration":30,"style":"ide"}
+<pre>POST /v1/idelyrics {"title":"Faded - Alan Walker","start":10,"duration":30,"style":"ide","ideEffect":"typography"}
 GET  /v1/idelyrics/jobs/:id
 GET  /v1/idelyrics/jobs/:id/preview
 GET  /v1/idelyrics/jobs/:id/download
@@ -21,12 +21,13 @@ Styles: ide code spotify karaoke imessage whatsapp terminal retro neon vinyl alb
 const styles=['ide','code','spotify','karaoke','imessage','whatsapp','terminal','retro','neon','vinyl','album','wave','quote'];let style='ide';
 styles.forEach(s=>{let b=document.createElement('button');b.textContent=s;b.className=s==style?'on':'';b.onclick=()=>{style=s;document.querySelectorAll('.styles button').forEach(x=>x.classList.toggle('on',x.textContent==s))};document.getElementById('styles').append(b)});
 const H={'content-type':'application/json','x-api-key':'bera-ide-lyrics'};
-go.onclick=async()=>{msg.textContent='Creating job…';dl.style.display='none';
- let r=await fetch('/v1/idelyrics',{method:'POST',headers:H,body:JSON.stringify({title:title.value,start:start.value||undefined,duration:+duration.value,style,spotifyStyle:spotifyStyle.value,codeLanguage:codeLanguage.value})}).then(r=>r.json());
+go.onclick=async()=>{msg.textContent='Creating job…';dl.style.display='none';vid.removeAttribute('src');vid.load();meta.textContent='';
+ let r=await fetch('/v1/idelyrics',{method:'POST',headers:H,body:JSON.stringify({title:title.value,start:start.value||undefined,duration:+duration.value,style,spotifyStyle:spotifyStyle.value,codeLanguage:codeLanguage.value,ideEffect:ideEffect.value})}).then(r=>r.json());
  if(!r.success){msg.textContent=r.error;return}
  let poll=setInterval(async()=>{let j=await fetch('/v1/idelyrics/jobs/'+r.jobId,{headers:H}).then(r=>r.json());
-  fill.style.width=j.progressPct+'%';msg.textContent=j.step+' · '+j.progressPct+'%';
-  if(j.status=='done'){clearInterval(poll);meta.textContent=j.track+' — '+j.artist+' · lyrics: '+j.lyricsSource;
-   let blob=await fetch(j.previewUrl,{headers:H}).then(r=>r.blob());vid.src=URL.createObjectURL(blob);dl.href=vid.src;dl.download=j.downloadFilename;dl.style.display='block';msg.textContent='Done ✓'}
-  if(j.status=='failed'){clearInterval(poll);msg.textContent='Failed: '+j.error}},2500)};
+  fill.style.width=j.progressPct+'%';msg.textContent=j.step+' · '+j.progressPct+'%'+(j.note?' · '+j.note:'');
+  if(j.status=='done'){clearInterval(poll);meta.textContent=j.track+' — '+j.artist+' · lyrics: '+j.lyricsSource;msg.textContent='Loading preview…';
+   vid.src=j.previewUrl+'?key=bera-ide-lyrics';dl.href=j.downloadUrl+'?key=bera-ide-lyrics';dl.download=j.downloadFilename;dl.style.display='block';
+   vid.oncanplay=()=>{msg.textContent='Done ✓'};vid.onerror=()=>{msg.textContent='Preview failed to load — use Download MP4'}}
+  if(j.status=='failed'){clearInterval(poll);msg.textContent='Failed: '+j.error}},900)};
 </script></body></html>
