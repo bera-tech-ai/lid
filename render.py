@@ -1,0 +1,132 @@
+import json,math,os,random,subprocess,sys,textwrap
+from PIL import Image,ImageDraw,ImageFont,ImageFilter
+job=json.load(open(sys.argv[1])); style=job['style']; land=style in('code','neon')
+W,H=(1280,720) if land else (720,1280); FPS=24; dur=job['duration']; lines=job['lines']
+S='/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'; B='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'; M='/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'; MB='/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf'
+def F(p,s): return ImageFont.truetype(p,s)
+def wrap(d,t,f,w):
+ out=[]
+ for para in str(t).split('\n'):
+  cur=''
+  for word in para.split():
+   x=(cur+' '+word).strip()
+   if d.textlength(x,font=f)<=w: cur=x
+   else: out.append(cur);cur=word
+  out.append(cur)
+ return out
+def text(d,xy,t,f,fill,anchor='la',spacing=8,align='left',stroke=0):
+ d.multiline_text(xy,t,font=f,fill=fill,anchor=anchor,spacing=spacing,align=align,stroke_width=stroke,stroke_fill=(0,0,0))
+def rr(d,box,r,fill,outline=None,width=1): d.rounded_rectangle(box,radius=r,fill=fill,outline=outline,width=width)
+def cur(t):
+ c=lines[0] if lines else {'time':0,'text':''}; idx=0
+ for i,l in enumerate(lines):
+  if l['time']<=t: c,idx=l,i
+ return idx,c
+def header(d,title,artist,dark=True):
+ text(d,(36,30),title[:42],F(B,34),(255,255,255) if dark else (20,20,20))
+ text(d,(36,74),artist[:48],F(S,24),(170,180,200) if dark else (90,90,90))
+ text(d,(W-36,H-34),'bera lyrics • Bera Tech',F(S,19),(150,160,180),anchor='ra')
+def progress(d,t,col=(29,185,84)):
+ d.rectangle([36,H-70,W-36,H-62],fill=(70,70,80)); d.rectangle([36,H-70,36+(W-72)*min(1,t/dur),H-62],fill=col)
+def frame(t):
+ idx,c=cur(t); prev=lines[idx-1]['text'] if idx else ''; nxt=lines[idx+1]['text'] if idx+1<len(lines) else ''
+ title,artist=job['track'],job['artist']
+ if style=='imessage': bg=(242,242,247)
+ elif style=='whatsapp': bg=(11,20,26)
+ elif style=='quote': bg=(245,240,230)
+ elif style=='retro': bg=(35,25,55)
+ elif style=='neon': bg=(5,0,18)
+ elif style=='terminal': bg=(0,8,0)
+ elif style=='spotify': bg=(18,60,38)
+ else: bg=(13,17,23)
+ img=Image.new('RGB',(W,H),bg); d=ImageDraw.Draw(img,'RGBA')
+ if style in('ide','code'):
+  d.rectangle([0,0,W,54],fill=(22,27,34)); 
+  for i,col in enumerate([(255,95,86),(255,189,46),(39,201,63)]): d.ellipse([24+i*34,18,42+i*34,36],fill=col)
+  text(d,(140,14),'lyrics.'+('py' if job.get('codeLanguage')=='python' else 'js')+'  —  Bera IDE Lyrics',F(M,22),(200,210,220))
+  if style=='ide': d.rectangle([0,54,150,H],fill=(16,20,27)); text(d,(18,80),'EXPLORER\n\n▾ src\n  lyrics.js\n  player.js\n  styles.css\n\n▾ assets\n  cover.png',F(M,20),(150,165,185),spacing=12)
+  x=180 if style=='ide' else 70; y=100
+  code=(f"lyrics = [\n" if job.get('codeLanguage')=='python' else "const lyrics = [\n")
+  text(d,(x,y),code,F(MB,30),(255,123,114)); y+=58
+  for j,l in enumerate(lines[max(0,idx-3):idx+4]):
+   active=(max(0,idx-3)+j==idx); col=(126,231,135) if active else (110,125,145)
+   s=f"{max(0,idx-3)+j+1:>3}  \"{l['text'][:38 if not land else 58]}\","
+   if active: rr(d,[x-12,y-6,W-36,y+48],8,(35,60,45))
+   text(d,(x,y),s,F(MB if active else M,27 if land else 24),col); y+=56
+  text(d,(x,y),']' if job.get('codeLanguage')=='python' else '];',F(MB,30),(255,123,114)); text(d,(x,H-180),'▶ '+title+' — '+artist,F(B,30),(230,237,243)); progress(d,t,(63,185,80))
+ elif style=='spotify':
+  for i in range(18): d.ellipse([-200+i*30,-300+i*18,500+i*20,400],fill=(29,185,84,12))
+  rr(d,[60,90,660,690],28,(25,25,25)); text(d,(W//2,300),'♪',F(B,180),(29,185,84),anchor='ma')
+  header(d,title,artist)
+  if job.get('spotifyStyle')=='typography':
+   text(d,(W//2,760),'\n'.join(wrap(d,c['text'].upper(),F(B,58),620)),F(B,58),(255,255,255),anchor='ma',align='center',spacing=10)
+  else:
+   text(d,(60,740),prev,F(B,34),(120,160,135)); text(d,(60,800),'\n'.join(wrap(d,c['text'],F(B,50),600)),F(B,50),(255,255,255),spacing=8); text(d,(60,1020),nxt,F(B,34),(120,160,135))
+  progress(d,t)
+ elif style=='karaoke':
+  for i in range(40): d.ellipse([random.Random(i).randint(0,W),random.Random(i+99).randint(0,H),random.Random(i).randint(0,W)+8,random.Random(i+99).randint(0,H)+8],fill=(90,80,180,80))
+  header(d,title,artist); words=c['text'].split(); end=lines[idx+1]['time'] if idx+1<len(lines) else dur; frac=max(0,min(1,(t-c['time'])/max(.1,end-c['time']))); done=int(len(words)*frac)
+  y=430
+  wi=0
+  for chunk in [words[i:i+4] for i in range(0,len(words),4)]:
+   x=60
+   for w in chunk:
+    col=(255,220,80) if wi<done else (210,210,230); wi+=1
+    text(d,(x,y),w,F(B,54),col,stroke=2); x+=d.textlength(w+' ',font=F(B,54))
+   y+=78
+  text(d,(W//2,900),nxt,F(B,34),(180,180,220),anchor='ma',align='center'); progress(d,t,(255,220,80))
+ elif style in('imessage','whatsapp'):
+  wa=style=='whatsapp'; d.rectangle([0,0,W,110],fill=(18,27,34) if wa else (250,250,252))
+  d.ellipse([30,25,90,85],fill=(0,168,132) if wa else (0,122,255)); text(d,(60,38),'♪',F(B,34),(255,255,255),anchor='ma')
+  text(d,(110,28),artist,F(B,30),(255,255,255) if wa else (0,0,0)); text(d,(110,66),'online' if wa else 'iMessage',F(S,22),(0,168,132) if wa else (120,120,120))
+  y=170
+  for j,l in enumerate(lines[max(0,idx-4):idx+1]):
+   active=(max(0,idx-4)+j==idx); f=F(S,32); ls=wrap(d,l['text'],f,430); h=len(ls)*42+34; x=250 if active else 45
+   col=(0,92,75) if wa and active else (31,44,52) if wa else (0,122,255) if active else (229,229,234)
+   rr(d,[x,y,x+470,y+h],28,col); text(d,(x+24,y+16),'\n'.join(ls),f,(255,255,255) if active or wa else (0,0,0),spacing=6); y+=h+24
+  rr(d,[35,H-105,W-95,H-42],30,(31,44,52) if wa else (255,255,255),(80,90,100) if wa else (210,210,215)); text(d,(60,H-88),'Message',F(S,27),(140,150,160))
+ elif style=='terminal':
+  rnd=random.Random(7)
+  for i in range(90): text(d,(rnd.randint(0,W),int((rnd.randint(0,H)+t*90)%H)),rnd.choice('01<>/\\$#'),F(M,22),(0,90,0))
+  text(d,(45,55),'bera@lyrics:~$ ./play "'+title[:30]+'"',F(MB,28),(0,255,120))
+  y=180
+  for j,l in enumerate(lines[max(0,idx-4):idx+4]):
+   active=(max(0,idx-4)+j==idx); text(d,(45,y),('> ' if active else '  ')+l['text'][:52],F(MB if active else M,31 if active else 26),(0,255,140) if active else (0,150,70)); y+=58
+  if int(t*2)%2: d.rectangle([45,y+10,72,y+48],fill=(0,255,120))
+ elif style=='retro':
+  for yy in range(0,H,6): d.line([(0,yy),(W,yy)],fill=(0,0,0,70))
+  rr(d,[45,90,W-45,980],45,(20,15,35),(180,160,220),5); header(d,title,artist)
+  text(d,(W//2,360),'\n'.join(wrap(d,c['text'],F(B,56),560)),F(B,56),(255,210,120),anchor='ma',align='center',stroke=2)
+  text(d,(W//2,760),'▶ PLAY   SP 0:'+f"{int(t):02d}",F(MB,30),(255,255,255),anchor='ma'); progress(d,t,(255,120,180))
+ elif style=='neon':
+  for r in range(28,0,-4): rr(d,[70-r,90-r,W-70+r,H-90+r],45,None,(255,0,180,18),3)
+  rr(d,[70,90,W-70,H-90],45,None,(255,80,220),5); header(d,title,artist)
+  text(d,(W//2,250),'\n'.join(wrap(d,c['text'],F(B,64),1000)),F(B,64),(120,240,255),anchor='ma',align='center',stroke=2)
+ elif style=='vinyl':
+  header(d,title,artist); cx,cy,r=W//2,470,300; ang=t*55
+  d.ellipse([cx-r,cy-r,cx+r,cy+r],fill=(8,8,10),outline=(70,70,80),width=4)
+  for rr_ in range(270,110,-28): d.ellipse([cx-rr_,cy-rr_,cx+rr_,cy+rr_],outline=(45,45,55),width=2)
+  d.ellipse([cx-105,cy-105,cx+105,cy+105],fill=(220,40,70)); text(d,(cx,cy-28),'BERA',F(B,34),(255,255,255),anchor='ma')
+  x=cx+math.cos(math.radians(ang))*250; y=cy+math.sin(math.radians(ang))*250; d.ellipse([x-14,y-14,x+14,y+14],fill=(255,255,255))
+  text(d,(W//2,850),'\n'.join(wrap(d,c['text'],F(B,46),620)),F(B,46),(255,255,255),anchor='ma',align='center'); progress(d,t,(220,40,70))
+ elif style=='album':
+  for i in range(24): d.rectangle([0,i*55,W,i*55+28],fill=(20+i*4,20,70+i*5))
+  rr(d,[80,110,640,670],24,(240,240,245)); text(d,(W//2,250),'♪',F(B,190),(30,30,60),anchor='ma'); text(d,(W//2,520),title[:30],F(B,42),(20,20,30),anchor='ma')
+  text(d,(W//2,760),artist,F(S,32),(220,220,255),anchor='ma'); text(d,(W//2,860),'\n'.join(wrap(d,c['text'],F(B,48),620)),F(B,48),(255,255,255),anchor='ma',align='center'); progress(d,t,(255,200,80))
+ elif style=='wave':
+  header(d,title,artist)
+  for i in range(42):
+   h=80+abs(math.sin(t*3+i*.65))*330; x=45+i*15; d.rounded_rectangle([x,620-h/2,x+8,620+h/2],radius=4,fill=(80,200,255) if i%3 else (255,90,180))
+  text(d,(W//2,850),'\n'.join(wrap(d,c['text'],F(B,50),620)),F(B,50),(255,255,255),anchor='ma',align='center'); progress(d,t,(80,200,255))
+ elif style=='quote':
+  text(d,(70,120),'“',F(B,180),(190,160,110)); text(d,(W//2,420),'\n'.join(wrap(d,c['text'],F(B,56),600)),F(B,56),(35,30,25),anchor='ma',align='center',spacing=14)
+  d.line([(W//2-70,820),(W//2+70,820)],fill=(190,160,110),width=5); text(d,(W//2,860),f"{title} — {artist}",F(S,30),(100,90,75),anchor='ma')
+ else:
+  header(d,title,artist); text(d,(60,500),c['text'],F(B,50),(255,255,255))
+ return img
+cmd=['ffmpeg','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{W}x{H}','-r',str(FPS),'-i','-','-i',job['audio'],'-map','0:v','-map','1:a','-t',str(dur),'-c:v','libx264','-preset','veryfast','-crf','21','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k','-movflags','+faststart','-shortest',job['out']]
+p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+for n in range(int(dur*FPS)): p.stdin.write(frame(n/FPS).tobytes())
+p.stdin.close(); err=p.stderr.read().decode()[-2000:]; rc=p.wait()
+if rc: print(err); sys.exit(rc)
+print('rendered',job['out'])
