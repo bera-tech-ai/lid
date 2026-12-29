@@ -41,19 +41,40 @@ def frame(t):
  else: bg=(13,17,23)
  img=Image.new('RGB',(W,H),bg); d=ImageDraw.Draw(img,'RGBA')
  if style in('ide','code'):
-  d.rectangle([0,0,W,54],fill=(22,27,34)); 
+  d.rectangle([0,0,W,54],fill=(22,27,34))
   for i,col in enumerate([(255,95,86),(255,189,46),(39,201,63)]): d.ellipse([24+i*34,18,42+i*34,36],fill=col)
   text(d,(140,14),'lyrics.'+('py' if job.get('codeLanguage')=='python' else 'js')+'  —  Bera IDE Lyrics',F(M,22),(200,210,220))
-  if style=='ide': d.rectangle([0,54,150,H],fill=(16,20,27)); text(d,(18,80),'EXPLORER\n\n▾ src\n  lyrics.js\n  player.js\n  styles.css\n\n▾ assets\n  cover.png',F(M,20),(150,165,185),spacing=12)
-  x=180 if style=='ide' else 70; y=100
-  code=(f"lyrics = [\n" if job.get('codeLanguage')=='python' else "const lyrics = [\n")
-  text(d,(x,y),code,F(MB,30),(255,123,114)); y+=58
-  for j,l in enumerate(lines[max(0,idx-3):idx+4]):
-   active=(max(0,idx-3)+j==idx); col=(126,231,135) if active else (110,125,145)
-   s=f"{max(0,idx-3)+j+1:>3}  \"{l['text'][:38 if not land else 58]}\","
-   if active: rr(d,[x-12,y-6,W-36,y+48],8,(35,60,45))
-   text(d,(x,y),s,F(MB if active else M,27 if land else 24),col); y+=56
-  text(d,(x,y),']' if job.get('codeLanguage')=='python' else '];',F(MB,30),(255,123,114)); text(d,(x,H-180),'▶ '+title+' — '+artist,F(B,30),(230,237,243)); progress(d,t,(63,185,80))
+  if style=='ide':
+   d.rectangle([0,54,150,H],fill=(16,20,27))
+   text(d,(18,80),'EXPLORER\n\n▾ src\n  lyrics.js\n  player.js\n  styles.css\n\n▾ assets\n  cover.png',F(M,20),(150,165,185),spacing=12)
+   d.rectangle([150,54,152,H],fill=(40,48,60))
+  x=168 if style=='ide' else 56
+  fs=25 if land else 22; lh=66; font=F(M,fs); fontb=F(MB,fs)
+  nxt_t=lines[idx+1]['time'] if idx+1<len(lines) else dur
+  span=max(.4,nxt_t-c['time']); frac=max(0,min(1,(t-c['time'])/(span*.9)))
+  full=c['text']; shown=full[:max(1,int(len(full)*frac))] if frac<1 else full
+  scroll=(idx+frac)*lh; base_y=470 if not land else 330
+  def draw_line(j,txt,active,partial=False):
+   yy=base_y+((j-idx-frac)*lh)
+   if yy<76 or yy>H-230: return
+   if active: rr(d,[x-8,yy-8,W-24,yy+lh-12],8,(32,42,54))
+   text(d,(x,yy),f"{j+2:>3}",font,(90,105,125))
+   cx=x+64; text(d,(cx,yy),'"',font,(255,160,90)); cx+=d.textlength('"',font=font)
+   avail=W-cx-70; rows=wrap(d,txt,fontb if active else font,avail) or ['']
+   col=(165,245,175) if active else (125,155,140)
+   for ri,row in enumerate(rows[:2]): text(d,(cx,yy+ri*34),row,fontb if active else font,col)
+   last=min(1,len(rows)-1); cx2=cx+d.textlength(rows[last],font=fontb if active else font)
+   if not partial: text(d,(cx2,yy+last*34),'",',font,(255,160,90))
+   elif int(t*2.2)%2==0: d.rectangle([cx2+4,yy+last*34+3,cx2+17,yy+last*34+fs+4],fill=(126,231,135))
+  oy=base_y+((-1-idx-frac)*lh)
+  if oy>76:
+   text(d,(x,oy),'  1',font,(90,105,125))
+   text(d,(x+64,oy),'lyrics = [' if job.get('codeLanguage')=='python' else 'const lyrics = [',fontb,(255,123,114))
+  for j in range(max(0,idx-10),idx): draw_line(j,lines[j]['text'],False)
+  draw_line(idx,shown,True,partial=frac<1)
+  d.rectangle([0,H-118,W,H-86],fill=(0,90,160))
+  text(d,(18,H-112),'⎇ main   ● typing…   Ln '+str(idx+2)+', Col '+str(len(shown)+4),F(M,20),(255,255,255))
+  text(d,(x,H-180),'▶ '+title+' — '+artist,F(B,28),(230,237,243)); progress(d,t,(63,185,80))
  elif style=='spotify':
   for i in range(18): d.ellipse([-200+i*30,-300+i*18,500+i*20,400],fill=(29,185,84,12))
   rr(d,[60,90,660,690],28,(25,25,25)); text(d,(W//2,300),'♪',F(B,180),(29,185,84),anchor='ma')
