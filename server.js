@@ -22,7 +22,9 @@ async function getJson(url){
  throw last||Error('Bera API request failed');
 }
 function metadata(item,q,inputArtist){
- let track=clean(item?.title),artist=clean(String(item?.subtitle||'').split('•')[0]).replace(/\s*-\s*Topic$/i,'').trim();
+ let track=clean(item?.title),subParts=String(item?.subtitle||'').split('•').map(s=>s.trim()).filter(Boolean);
+ if(/^(song|video)$/i.test(subParts[0]||''))subParts.shift();
+ let artist=clean(subParts[0]||'').replace(/\s*-\s*Topic$/i,'').trim();
  let parts=String(q||'').split(/\s+-\s+/).map(clean).filter(Boolean);
  if(track.includes(' - ')){
   let [a,...rest]=track.split(/\s+-\s+/),b=rest.join(' - ');
@@ -40,9 +42,21 @@ function metadata(item,q,inputArtist){
 function candidates(music){
  let seen=new Set(),out=[];
  for(let x of [music?.topResult,...(music?.results||[])]){
-  let id=x?.id||x?.videoId;if(!id||seen.has(id))continue;seen.add(id);out.push({...x,id});
+  let id=x?.videoId||x?.id;if(!id||seen.has(id))continue;
+  // Skip artist/playlist browse entries: only playable tracks can be selected.
+  if(x?.browseId&&!x?.videoId)continue;
+  if(/^(artist|playlist)\b/i.test(String(x?.subtitle||'')))continue;
+  seen.add(id);out.push({...x,id});
  }
  return out;
+}
+function searchResult(x,q){
+ let meta=metadata(x,q),sub=String(x.subtitle||''),parts=sub.split('•').map(s=>s.trim()).filter(Boolean);
+ let duration=parts.find(p=>/^\d+:\d{2}(:\d{2})?$/.test(p))||null;
+ let views=parts.find(p=>/views|monthly audience/i.test(p))||null;
+ let type=/^(song|video)$/i.test(parts[0]||'')?parts[0]:null;
+ let thumbnail=x.thumbnail||(/^[\w-]{11}$/.test(x.id)?`https://i.ytimg.com/vi/${x.id}/hqdefault.jpg`:null);
+ return {id:x.id,title:String(x.title||'').trim(),track:meta.track,artist:meta.artist,subtitle:sub,duration,views,type,thumbnail};
 }
 async function lyricsFor(meta,q){
  let parts=String(q||'').split(/\s+-\s+/).map(clean).filter(Boolean);
@@ -82,14 +96,16 @@ async function downloadOnce(id,useKey){
  }
  throw Error('Audio download: too many redirects');
 }
-async function downloadAudio(items){
- let errors=[];
- for(let item of items.slice(0,5)){
-  for(let useKey of (process.env.BERA_API_KEY?[true,false]:[false])){
-   try{return {buf:await downloadOnce(item.id,useKey),item}}catch(e){errors.push(`${item.id}: ${e.message}`)}
+async function downloadAudio(items,exact=false){
+ let errors=[],rounds=exact?3:2;
+ for(let round=0;round<rounds;round++){
+  for(let item of items.slice(0,5)){
+   for(let useKey of (process.env.BERA_API_KEY?[true,false]:[false])){
+    try{return {buf:await downloadOnce(item.id,useKey),item}}catch(e){errors.push(`${item.id}: ${e.message}`)}
+   }
   }
  }
- throw Error('Audio download failed for all results — '+errors.slice(0,4).join(' | '));
+ throw Error('Audio download failed'+(exact?' for selected track':' for all results')+' — '+errors.slice(-4).join(' | '));
 }
 function exec(c,a,opts={}){
  return new Promise((resolve,reject)=>{
@@ -111,11 +127,22 @@ function exec(c,a,opts={}){
 async function run(job){
  const set=(step,pct,note)=>Object.assign(job,{status:'running',step,progressPct:pct,note:note||null});
  try{
-  set('searching',10);let q=job.input.title;
-  let music=await getJson(`${API}/api/music/search?q=${encodeURIComponent(q)}`);
-  let items=candidates(music);if(!items.length)throw Error('Song not found on Bera API');
-  let meta=metadata(items[0],q,job.input.artist);job.track=meta.track;job.artist=meta.artist;
-  set('lyrics',30);let found=await lyricsFor(meta,q),L=found.L;job.track=found.track;job.artist=found.artist;
+  let q=job.input.title,items,meta,selected=job.input.selected;
+  if(selected?.id){
+   // Exact user selection: never re-search or substitute the top result.
+   set('selected',10,'using your selected track');
+   items=[{id:selected.id,title:selected.title,subtitle:selected.artist}];
+   meta={track:selected.track||selected.title,artist:selected.artist||job.input.artist||'Unknown artist'};
+   q=`${meta.track} - ${meta.artist}`;
+  }else{
+   set('searching',10);
+   let music=await getJson(`${API}/api/music/search?q=${encodeURIComponent(q)}`);
+   items=candidates(music);if(!items.length)throw Error('Song not found on Bera API');
+   meta=metadata(items[0],q,job.input.artist);
+  }
+  job.track=meta.track;job.artist=meta.artist;job.selectedId=selected?.id||items[0]?.id||null;
+  set('lyrics',30);let found=await lyricsFor(meta,q),L=found.L;
+  if(!selected?.id){job.track=found.track;job.artist=found.artist}
   job.lyricsSource=L.source||'bera-api';
   let synced=(L.synced||[]).map(x=>({time:+(x.time??x.start??x.seconds??x.timestamp??0),text:x.text||x.line||''})).filter(x=>x.text);
   if(synced.length&&synced.every(x=>x.time===0))synced=synced.map((x,i)=>({...x,time:i*4}));
@@ -128,7 +155,7 @@ async function run(job){
   if(lines[0].time>0)lines.unshift({time:0,text:lines[0].text});
   set('audio',50);let dir=path.join(__dirname,'jobs',job.id);fs.mkdirSync(dir,{recursive:true});
   let raw=path.join(dir,'raw.mp3'),clip=path.join(dir,'clip.m4a'),out=path.join(dir,'out.mp4');
-  let audio=await downloadAudio(items);fs.writeFileSync(raw,audio.buf);
+  let audio=await downloadAudio(items,!!selected?.id);fs.writeFileSync(raw,audio.buf);
   await exec('ffmpeg',['-nostdin','-hide_banner','-loglevel','error','-y','-ss',String(start),'-t',String(dur),'-i',raw,'-vn','-c:a','aac','-b:a','128k',clip],{timeoutMs:90000,idleMs:45000});
   set('rendering',70,'starting renderer');
   let spec={style:job.input.style,track:job.track,artist:job.artist,duration:dur,lines,audio:clip,out,spotifyStyle:job.input.spotifyStyle,codeLanguage:job.input.codeLanguage,ideEffect:job.input.ideEffect};
@@ -144,7 +171,7 @@ async function run(job){
  }catch(e){Object.assign(job,{status:'failed',step:'failed',error:String(e.message||e)})}
 }
 function pump(){if(active||!queue.length)return;active=true;let job=queue.shift();run(job).finally(()=>{active=false;pump()})}
-const pub=j=>({success:true,jobId:j.id,status:j.status,step:j.step,progressPct:j.progressPct,note:j.note||null,track:j.track||null,artist:j.artist||null,lyricsSource:j.lyricsSource||null,error:j.error||null,downloadUrl:j.status==='done'?`/v1/idelyrics/jobs/${j.id}/download`:null,previewUrl:j.status==='done'?`/v1/idelyrics/jobs/${j.id}/preview`:null,downloadFilename:j.downloadFilename||null});
+const pub=j=>({success:true,jobId:j.id,status:j.status,step:j.step,progressPct:j.progressPct,note:j.note||null,track:j.track||null,artist:j.artist||null,selectedId:j.selectedId||j.input?.selected?.id||null,lyricsSource:j.lyricsSource||null,error:j.error||null,downloadUrl:j.status==='done'?`/v1/idelyrics/jobs/${j.id}/download`:null,previewUrl:j.status==='done'?`/v1/idelyrics/jobs/${j.id}/preview`:null,downloadFilename:j.downloadFilename||null});
 http.createServer(async(req,res)=>{
  let u=new URL(req.url,'http://x');
  if(req.method==='OPTIONS')return send(res,204,{});
@@ -152,13 +179,35 @@ http.createServer(async(req,res)=>{
  if(u.pathname==='/'||u.pathname==='/docs'){res.writeHead(200,{'content-type':'text/html'});return res.end(fs.readFileSync(path.join(__dirname,'public/index.html')))}
  let authed=req.headers['x-api-key']===KEY||(req.method==='GET'&&u.searchParams.get('key')===KEY);
  if(u.pathname.startsWith('/v1/')&&!authed)return send(res,401,{success:false,error:'Missing or invalid x-api-key'});
+ if(req.method==='GET'&&u.pathname==='/v1/idelyrics/search'){
+  let q=String(u.searchParams.get('q')||'').trim();
+  if(!q||q.length>120)return send(res,400,{success:false,error:'q required (1-120 chars)'});
+  try{
+   let music=await getJson(`${API}/api/music/search?q=${encodeURIComponent(q)}`);
+   let results=candidates(music).slice(0,30).map(x=>searchResult(x,q));
+   return send(res,200,{success:true,query:q,count:results.length,results});
+  }catch(e){return send(res,502,{success:false,error:String(e.message||e)})}
+ }
  if(req.method==='POST'&&u.pathname==='/v1/idelyrics'){
-  let b=await body(req);if(!b.title||String(b.title).length>120)return send(res,400,{success:false,error:'title required (1-120 chars)'});
+  let b=await body(req);
+  let sel=b.selected&&typeof b.selected==='object'?b.selected:{};
+  let selectedId=String(sel.id||b.selectedId||b.trackId||'').trim();
+  let selectedTitle=String(sel.track||sel.title||b.selectedTitle||'').trim();
+  let selectedArtist=String(sel.artist||b.selectedArtist||b.artist||'').trim();
+  let selected=null;
+  if(selectedId){
+   if(!/^[\w-]{6,64}$/.test(selectedId))return send(res,400,{success:false,error:'selected id is invalid'});
+   if(!selectedTitle||selectedTitle.length>160)return send(res,400,{success:false,error:'selected title required (1-160 chars)'});
+   if(selectedArtist.length>120)return send(res,400,{success:false,error:'selected artist too long'});
+   selected={id:selectedId,title:selectedTitle,track:selectedTitle,artist:selectedArtist||undefined};
+   if(!b.title)b.title=selectedArtist?`${selectedTitle} - ${selectedArtist}`:selectedTitle;
+  }
+  if(!b.title||String(b.title).length>180)return send(res,400,{success:false,error:'title required (1-180 chars)'});
   let style=b.style||'ide';if(!styles.includes(style))return send(res,400,{success:false,error:'unknown style',styles});
   let start=parseTime(b.start),end=parseTime(b.end),duration=parseTime(b.duration);
   if([start,end,duration].some(v=>v!=null&&(isNaN(v)||v<0)))return send(res,400,{success:false,error:'bad start/end/duration'});
   if(end!=null&&start!=null&&end<=start)return send(res,400,{success:false,error:'end must be greater than start'});
-  let job={id:crypto.randomUUID(),status:'queued',step:'queued',progressPct:0,note:queue.length||active?'waiting for current render':null,input:{title:String(b.title),artist:b.artist?String(b.artist):undefined,start,end,duration,style,spotifyStyle:b.spotifyStyle,codeLanguage:b.codeLanguage,ideEffect:b.ideEffect==='typing'?'typing':'typography'}};
+  let job={id:crypto.randomUUID(),status:'queued',step:'queued',progressPct:0,note:queue.length||active?'waiting for current render':null,input:{title:String(b.title),artist:b.artist?String(b.artist):selected?.artist,selected,start,end,duration,style,spotifyStyle:b.spotifyStyle,codeLanguage:b.codeLanguage,ideEffect:b.ideEffect==='typing'?'typing':'typography'}};
   jobs.set(job.id,job);queue.push(job);pump();
   return send(res,202,{success:true,jobId:job.id,status:'queued',statusUrl:`/v1/idelyrics/jobs/${job.id}`});
  }
